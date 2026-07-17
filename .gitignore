@@ -1,0 +1,13 @@
+# 测试日志
+.auto-sync.log
+
+# 临时测试目录
+test-projects/
+
+# OS
+Thumbs.db
+.DS_Store
+
+# IDE
+.vscode/
+.idea/
