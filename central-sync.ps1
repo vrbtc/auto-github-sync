@@ -139,8 +139,17 @@ function Write-InventoryGitResult {
 function Invoke-Git {
     param([string]$WorkDir, [string[]]$GitArgs)
     $script:GitExit = 0
-    $out = @(& git -C $WorkDir @GitArgs 2>&1)
-    $script:GitExit = [int]$LASTEXITCODE
+    # Windows PowerShell 5.1 下 $ErrorActionPreference='Stop' 与 2>&1 会把 git 的信息性 stderr
+    # （如 pull --rebase 的 From ... 横幅、LF/CRLF 警告）变成 NativeCommandError 终止异常；
+    # 仅在调用原生命令期间临时降级，成败一律以 $LASTEXITCODE 判定。
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $out = @(& git -C $WorkDir @GitArgs 2>&1)
+        $script:GitExit = [int]$LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $prevEap
+    }
     return ($out | ForEach-Object { [string]$_ })
 }
 function Normalize-Remote {
@@ -408,13 +417,21 @@ try {
                 Invoke-Git -WorkDir $resolvedWork -GitArgs @('rebase', '--abort') | Out-Null
                 throw "git pull --rebase 失败 (exit=$script:GitExit)"
             }
-            Invoke-Git -WorkDir $resolvedWork -GitArgs @('push', 'origin', $branch) | Out-Null
+            # 用 HEAD:$branch 推送：即便本地分支名与清单 branch 不同，pull --rebase origin $branch 之后的
+            # HEAD 也精确落在目标分支上，避免 src refspec 不匹配
+            Invoke-Git -WorkDir $resolvedWork -GitArgs @('push', 'origin', "HEAD:$branch") | Out-Null
             if ($script:GitExit -ne 0) { throw "git push 失败 (exit=$script:GitExit)" }
 
             $visibilityNote = ''
             if (-not [string]::IsNullOrWhiteSpace($owner) -and -not [string]::IsNullOrWhiteSpace($repoName)) {
                 try {
-                    $isPrivate = (& gh api "repos/$owner/$repoName" --jq '.private' 2>$null | Select-Object -First 1).Trim()
+                    $prevEap = $ErrorActionPreference
+                    $ErrorActionPreference = 'Continue'
+                    try {
+                        $isPrivate = (& gh api "repos/$owner/$repoName" --jq '.private' 2>$null | Select-Object -First 1).Trim()
+                    } finally {
+                        $ErrorActionPreference = $prevEap
+                    }
                     if ($isPrivate -eq 'false' -and $visibility -eq 'private') {
                         $visibilityNote = " WARN_PUBLIC_REPO=$owner/$repoName 期望 private，请人工复核可见性"
                         Write-Audit -Level 'WARN' -Project $id -Message "仓库 $owner/$repoName 为 public，与 sync.visibility=private 不符（不自动修改可见性）"
